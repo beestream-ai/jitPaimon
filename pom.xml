@@ -18,6 +18,12 @@
   </properties>
 
   <dependencies>
+    <!-- TPC-H data for TpchBench: Trino's port of dbgen (brings Guava). -->
+    <dependency>
+      <groupId>io.trino.tpch</groupId>
+      <artifactId>tpch</artifactId>
+      <version>1.4</version>
+    </dependency>
     <dependency>
       <groupId>org.apache.paimon</groupId>
       <artifactId>paimon-bundle</artifactId>
