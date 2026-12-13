@@ -51,6 +51,9 @@ import java.util.concurrent.Future;
 public final class CompactBench {
 
     private static final Identifier TABLE = Identifier.create("bench", "kv");
+
+    /** The table {@code compact}, {@code checksum} and {@code files} work on: {@code --table db.name}. */
+    private static Identifier target = TABLE;
     private static final String USER = "jitpaimon-bench";
 
     public static void main(String[] args) throws Exception {
@@ -59,6 +62,9 @@ public final class CompactBench {
             opt.put(args[i].replaceFirst("^--", ""), args[i + 1]);
         }
         String warehouse = opt.get("warehouse");
+        if (opt.containsKey("table")) {
+            target = Identifier.fromString(opt.get("table"));
+        }
         switch (args[0]) {
             case "generate" -> generate(warehouse, opt);
             case "append" -> append(warehouse, opt);
@@ -71,7 +77,7 @@ public final class CompactBench {
 
     static FileStoreTable table(String warehouse) throws Exception {
         Catalog catalog = CatalogFactory.createCatalog(CatalogContext.create(new Path(warehouse)));
-        return (FileStoreTable) catalog.getTable(TABLE);
+        return (FileStoreTable) catalog.getTable(target);
     }
 
     static void generate(String warehouse, Map<String, String> opt) throws Exception {
@@ -298,6 +304,9 @@ public final class CompactBench {
 
     /** Order-independent digest of the live rows: count, then a sum of per-row hashes. */
     static String checksum(FileStoreTable table) throws Exception {
+        if (!TABLE.equals(target)) {
+            return anyChecksum(table);
+        }
         ReadBuilder rb = table.newReadBuilder();
         long count = 0;
         long digest = 0;
@@ -312,6 +321,33 @@ public final class CompactBench {
                 h = h * 31 + Long.hashCode(r.getLong(3));
                 h = h * 31 + r.getInt(4);
                 h = h * 31 + (r.isNullAt(5) ? -7 : r.getString(5).toString().hashCode());
+                digest += h * 0x9E3779B97F4A7C15L;
+                count++;
+            }
+        }
+        return String.format("rows=%d digest=%016x", count, digest);
+    }
+
+    /** The same digest for a table of any schema: every field, through its type's getter. */
+    static String anyChecksum(FileStoreTable table) throws Exception {
+        org.apache.paimon.types.RowType type = table.rowType();
+        InternalRow.FieldGetter[] getters = new InternalRow.FieldGetter[type.getFieldCount()];
+        for (int i = 0; i < getters.length; i++) {
+            getters[i] = InternalRow.createFieldGetter(type.getTypeAt(i), i);
+        }
+        ReadBuilder rb = table.newReadBuilder();
+        long count = 0;
+        long digest = 0;
+        try (RecordReader<InternalRow> reader =
+                        rb.newRead().createReader(rb.newScan().plan());
+                RecordReaderIterator<InternalRow> it = new RecordReaderIterator<>(reader)) {
+            while (it.hasNext()) {
+                InternalRow r = it.next();
+                long h = 0;
+                for (InternalRow.FieldGetter g : getters) {
+                    Object v = g.getFieldOrNull(r);
+                    h = h * 31 + (v == null ? -7 : v.hashCode());
+                }
                 digest += h * 0x9E3779B97F4A7C15L;
                 count++;
             }
